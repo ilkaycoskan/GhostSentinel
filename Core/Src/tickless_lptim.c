@@ -16,11 +16,8 @@
 #include "main.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "ghost_config.h"
 
-#define LPTIM_HZ        2048U        /* 32768 Hz / 16 */
-#define LPTIM_MAX       0xFFFFU
-#define TICK_TO_CNT(t)  ((uint32_t)(((uint64_t)(t) * LPTIM_HZ) / configTICK_RATE_HZ))
-#define CNT_TO_TICK(c)  ((uint32_t)(((uint64_t)(c) * configTICK_RATE_HZ) / LPTIM_HZ))
 
 
 extern UART_HandleTypeDef huart2;
@@ -60,8 +57,6 @@ static uint32_t lptim_read(void)
     return a;
 }
 
-#define TL_LPTIM_HZ   2048U      /* LSE 32768 Hz / 16            */
-#define TL_MAX_TICKS  31000U     /* 16-bit LPTIM limit at 2048 Hz */
 
 void vPortSuppressTicksAndSleep(TickType_t xExpectedIdleTime)
 {

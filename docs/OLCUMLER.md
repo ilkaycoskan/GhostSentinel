@@ -15,10 +15,15 @@ Waveshare SX1262 868M LoRa HAT ×2 (Ebyte E22-900T22S) · FreeRTOS (CMSIS-RTOS2)
 | **Stop 2, bare-metal** (EXTI ile uyanma) | **1–2 µA** | Rapordaki teorik değerle uyumlu |
 | FreeRTOS, tickless **kapalı** | ~1 mA | Her 1 ms SysTick ile uyanıyor |
 | FreeRTOS, debugger bağlıyken | ~70 µA | Debug birimi Stop'ta açık kalıyor |
-| **FreeRTOS + tickless idle (LPTIM1)** | **20–30 µA** | ~40× iyileşme. Bare-metal'e göre fark açık konu (bkz. §7) |
+| **FreeRTOS + tickless idle (LPTIM1)** | **20–30 µA** | ~40× iyileşme. Bare-metal'e göre fark açık konu (bkz. §8) |
 | MCU uyanık (4 MHz) | **1.2 mA** | Beklenen aralıkta (§1.1) |
 | Ses modülü (LED'li) | **3 mA** | Beklenen aralıkta (§1.1) |
 | LoRa HAT (WOR / Mod 0 / uyku) | **0.5 mA / 16 mA / 2–3 µA** | Beklenen aralıklarda (§1.1) |
+| Tickless + IWDG açık, uykuda | **2–30 µA** | IWDG'siz haliyle aynı aralık (§7) |
+| MCU sürekli çalışıyor (görev kilitli, IWDG testi) | **~1 mA** | |
+| Kart üzerindeki durum LED'i LD2 | **~2.5 mA** | Uyku akımının ~100 katı (§7) |
+| MCU çalışıyor + LD2 yanık | **~3.5 mA** | |
+| Ana güç AÇIK, LD2 kapalı, MCU uykuda | **µA seviyesi** | LD2 maliyeti kaldırıldı (`STATUS_LED_ENABLE 0`) |
 
 ### 1.1 Beklenen değerler (datasheet + tahmin, ölçülmedi)
 
@@ -223,7 +228,29 @@ Etiketler sıraya göre çıkarıldı (alkış → vurma → konuşma → motor)
 ### 6.2 Kod incelemesinde bulunan hata
 Güvenlik zaman aşımı kontrolü ilk başta `case EVT_HEARTBEAT:` içinde `break;` satırından **sonra** yazılmıştı; bu yüzden hiç çalışamıyordu (ölü kod). Derleyici uyarı vermedi, normal testler de geçti, çünkü hepsi 10 dakikadan kısa sürüyordu. Kontrol `printf`/`break` satırlarının üstüne taşınınca düzeldi. Ders: bir güvenlik özelliğine, onu gerçekten tetikleyen bir testten sonra güvenilir.
 
-## 7. Açık konular
+## 7. Güvenilirlik: config, hata yönetimi, IWDG
+
+Dışarıdan gelen bir kod incelemesinin ardından yapılan değişiklikler:
+
+| İnceleme maddesi | Değişiklik |
+|---|---|
+| Koda gömülü değerler | `Core/Inc/ghost_config.h` tüm zamanlamaları, eşikleri, LoRa komutlarını ve tickless sabitlerini tutuyor. Pinler `.ioc` etiketleri olarak kalıyor (`main.h`). `tickless_lptim.c` içindeki çift LPTIM tanımı kaldırıldı. |
+| HAL dönüş değerleri kontrol edilmiyor | Uygulamadaki HAL çağrıları kontrol ediliyor. Kurtarılabilir hatalar sayılıyor (`err uart_rearm / rx_recover / evt_drop / snd`) ve her nabızda yazdırılıyor. `printf`, `HAL_MAX_DELAY` yerine 10 ms zaman aşımı kullanıyor. `Error_Handler` artık sonsuz döngüye girmek yerine ana gücü kapatıp MCU'yu resetliyor. Açılışta ADC kalibrasyonu ve LPUART baud hızının `LORA_UART_BAUD` ile uyumu kontrol ediliyor. |
+| Watchdog yok | IWDG: LSI 32 kHz, prescaler 256, reload 3124 → ~25 s. Her 10 s'lik nabızda uygulama görevinin içinden besleniyor, debugger çekirdeği durdurunca donuyor. Açılışta reset sebebi yazdırılıyor. |
+| SPI / DIO1 / BUSY | Geçerli değil: SX1262, E22 modülünün içinde (kendi işlemcisi var); STM32 sadece UART kullanıyor. |
+
+### 7.1 Hata enjeksiyonu testleri
+
+| Test | Enjekte edilen hata | Sonuç |
+|---|---|---|
+| LoRa alımının kendini onarması | Buton işleyicisinden `HAL_UART_AbortReceive_IT` | Sonraki nabız (≤ 10 s) `LoRa RX was stopped -> re-armed` yazdı, `rx_recover=1`; sonraki `uyan` ana gücü açtı ✅ |
+| Görev kilitlenmesi | Uygulama görevinin içinde `while (1)` | Nabız gelmedi → ~25 s sonra IWDG reseti; açılışta `Reset cause: IWDG (watchdog)`; sistem ana güç KAPALI olarak yeniden başladı ✅ |
+| Watchdog ve uyku | Normal çalışma, Stop 2 ile 90 s | Yanlışlıkla IWDG reseti olmadı: 10 s'de bir beslemek yeterli ✅ |
+
+### 7.2 Durum LED'i bulgusu
+LD2, PA5 üzerinden ana güç durumunu yansıtıyordu ve **~2.5 mA** çekiyordu; bu uyku akımının ~100 katı. Yani ana güç açıkken nöbetçi artık µA seviyesinde bir cihaz değildi. LED artık derleme anında seçilen bir ayar (`STATUS_LED_ENABLE`, varsayılan 0). LD2 kapalıyken ve ana güç açıkken MCU akımı yeniden µA seviyesine indi.
+
+## 8. Açık konular
 - Kısaltılmış `POWER_MAX_MS` ile güvenlik zaman aşımı testi.
 - Tickless akımı 20–30 µA, bare-metal Stop 2 ise 1–2 µA: Test A (Adım 4 bare-metal+LPTIM ölçümü) ve Test C (nabız kapalı) yapılacak.
 - `-O0` → `-O2` analiz süresi karşılaştırması.

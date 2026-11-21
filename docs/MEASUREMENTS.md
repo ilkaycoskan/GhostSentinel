@@ -15,10 +15,15 @@ Hardware: NUCLEO-L476RG (STM32L476RG, MSI 4 MHz, Range 2) · Sound module (elect
 | **Stop 2, bare-metal** (EXTI wake-up) | **1–2 µA** | Matches the theoretical value in the report |
 | FreeRTOS, tickless **off** | ~1 mA | Woken by SysTick every 1 ms |
 | FreeRTOS, debugger connected | ~70 µA | Debug unit stays powered in Stop |
-| **FreeRTOS + tickless idle (LPTIM1)** | **20–30 µA** | ~40× improvement. Gap to bare-metal is an open issue (see §7) |
+| **FreeRTOS + tickless idle (LPTIM1)** | **20–30 µA** | ~40× improvement. Gap to bare-metal is an open issue (see §8) |
 | MCU awake (4 MHz) | **1.2 mA** | Within the expected range (§1.1) |
 | Sound module (with LEDs) | **3 mA** | Within the expected range (§1.1) |
 | LoRa HAT (WOR / Mode 0 / sleep) | **0.5 mA / 16 mA / 2–3 µA** | Within the expected ranges (§1.1) |
+| Tickless + IWDG enabled, sleeping | **2–30 µA** | Same range as without IWDG (§7) |
+| MCU running continuously (task stuck, IWDG test) | **~1 mA** | |
+| On-board status LED LD2 | **~2.5 mA** | ~100× the sleep current (§7) |
+| MCU running + LD2 on | **~3.5 mA** | |
+| Main power ON, LD2 disabled, MCU sleeping | **µA level** | LD2 cost removed (`STATUS_LED_ENABLE 0`) |
 
 ### 1.1 Expected values (datasheet + estimates, not measured)
 
@@ -223,7 +228,29 @@ The first version switched main power on for a fixed 3 s (`osDelay(3000)`). Now 
 ### 6.2 Bug found in code review
 The safety-timeout check was first placed **after** `break;` inside `case EVT_HEARTBEAT:`, so it could never run (dead code). The compiler gave no warning and normal tests passed, because they were shorter than 10 min. Moving the check above the `printf`/`break` fixed it. Lesson: a safety feature is only trusted after a test that actually triggers it.
 
-## 7. Open issues
+## 7. Reliability: config, error handling, IWDG
+
+Changes made after an external code review:
+
+| Review point | Change |
+|---|---|
+| Hard-coded values | `Core/Inc/ghost_config.h` holds all timings, thresholds, LoRa commands and tickless constants. Pins stay as `.ioc` labels (`main.h`). A duplicate LPTIM definition in `tickless_lptim.c` was removed. |
+| HAL return values ignored | Application HAL calls are checked. Recoverable errors are counted (`err uart_rearm / rx_recover / evt_drop / snd`) and printed in every heartbeat. `printf` uses a 10 ms timeout instead of `HAL_MAX_DELAY`. `Error_Handler` now switches main power off and resets the MCU instead of looping forever. The boot code checks ADC calibration and that the LPUART baud matches `LORA_UART_BAUD`. |
+| No watchdog | IWDG: LSI 32 kHz, prescaler 256, reload 3124 → ~25 s. Fed from the application task on every 10 s heartbeat, frozen while the debugger halts the core. Reset cause printed at boot. |
+| SPI / DIO1 / BUSY | Not applicable: the SX1262 is inside the E22 module (own MCU), the STM32 uses UART only. |
+
+### 7.1 Fault-injection tests
+
+| Test | Injected fault | Result |
+|---|---|---|
+| LoRa RX self-heal | `HAL_UART_AbortReceive_IT` from the button handler | Next heartbeat (≤ 10 s) printed `LoRa RX was stopped -> re-armed`, `rx_recover=1`; the next `uyan` switched main power on ✅ |
+| Task hang | `while (1)` inside the application task | No heartbeat → IWDG reset after ~25 s; boot printed `Reset cause: IWDG (watchdog)`; system restarted with main power OFF ✅ |
+| Watchdog vs. sleep | Normal operation, 90 s with Stop 2 | No spurious IWDG reset: feeding every 10 s is enough ✅ |
+
+### 7.2 Status LED finding
+LD2 mirrored the main power state from PA5 and drew **~2.5 mA**, about 100× the sleep current, so with main power on the sentinel was no longer a µA device. It is now a compile-time option (`STATUS_LED_ENABLE`, default 0). With LD2 disabled and main power on, the MCU current is back at µA level.
+
+## 8. Open issues
 - Safety timeout test with a shortened `POWER_MAX_MS`.
 - Tickless current is 20–30 µA while bare-metal Stop 2 is 1–2 µA: Test A (Step 4 bare-metal + LPTIM measurement) and Test C (heartbeat off) to be done.
 - `-O0` → `-O2` analysis time comparison.

@@ -37,6 +37,21 @@ Bu repo, bitirme projemin (*Ghost Sentinel*) **Nöbetçi Kontrolcü** kısmını
 | **Güç tutma + geri dönüş** | Uyanma olayı ana gücü **açar ve açık tutar**; güç bir geri dönüş olayıyla kapanır: LoRa `sleep`/`uyu` komutu ya da B1 butonu. 10 dakikalık güvenlik zaman aşımı gücün sonsuza kadar açık kalmasını önler |
 | **Olay tabanlı tasarım** | Kesmeler sadece kuyruğa olay atar; tek bir görev durum makinesini işletir |
 
+## Sistem mimarisi
+
+```
+ Sound module ── DO ─► EXTI0 ─┐
+ (electret + LM393) ─ AO ─► ADC1 + DMA (8 kHz)
+                              ▼
+ LoRa E22 (WOR RX) ─ UART ─► STM32L476RG ── PA8 ─► IRLZ44N ─► main system
+                     (LPUART1, wakes       (Stop 2, FreeRTOS
+                      from Stop 2)          tickless + LPTIM1)
+ Button B1 ─► EXTI13 ─────────┘
+```
+
+### Neden SPI, DIO1 ya da BUSY hattı yok?
+SX1262, kendi işlemcisi olan bir Ebyte E22-900T22S modülünün içinde. STM32 modülle sadece UART üzerinden konuşuyor. Frekans (868.125 MHz, kanal 18), hava hızı ve Wake-On-Radio ayarları modülün register'larında duruyor ve bir kez USB üzerinden yapılıyor. Bu yüzden STM32 tarafında SPI veri yolu, DIO1 kesmesi ya da BUSY pini gerekmiyor.
+
 ## Donanım
 
 - NUCLEO-L476RG
@@ -86,6 +101,9 @@ Güç bu olaylar arasında açık kalır; nöbetçi MCU bu sırada Stop 2'de uyu
 | FreeRTOS, tickless kapalı | ~1 mA |
 | FreeRTOS + tickless + LPTIM | **20–30 µA** (~40 kat düşük) |
 | Ana güç AÇIK (LED yük ~9 mA) | MCU hâlâ Stop 2'de uyuyor |
+| MCU uyanık (4 MHz) | ~1.2 mA |
+| IWDG açıkken, uykuda | değişmedi (multimetrede 2–30 µA) |
+| Kart üzerindeki durum LED'i LD2 | ~2.5 mA → saha sürümünde kapalı |
 
 ### Görev döngüsü
 - Olaysız 120 s: **0.3 s uyanık → %0.27**
@@ -111,6 +129,21 @@ Analiz süresi: ~1.43 M çevrim ≈ 4 MHz'te 358 ms (`-O0`).
 
 Ham verilerle tüm ölçüm kayıtları: [docs/OLCUMLER.md](docs/OLCUMLER.md)
 
+## Güvenilirlik
+
+- Tüm ayarlanabilir değerler (zamanlamalar, eşikler, LoRa komutları) [`Core/Inc/ghost_config.h`](Core/Inc/ghost_config.h) dosyasında; pinler `.ioc` dosyasındaki etiketlerden geliyor.
+- Uygulama kodundaki her HAL çağrısı kontrol ediliyor. Kurtarılabilir hatalar sayılıp nabız satırında raporlanıyor (`err uart_rearm / rx_recover / evt_drop / snd`); ölümcül hatalarda ana güç kapatılıp MCU resetleniyor.
+- IWDG (~25 s) her nabızda uygulama görevinin içinden besleniyor; görev takılırsa kart resetleniyor. Açılışta reset sebebi yazdırılıyor.
+- IWDG açıkken uyku akımı önceki aralıkta kalıyor.
+- Kart üzerindeki durum LED'i (LD2) ~2.5 mA çekiyor, yani uyku akımının ~100 katı. Bu yüzden saha sürümünde kapalı (`STATUS_LED_ENABLE 0`). LED kapalıyken nöbetçi, ana güç açıkken bile µA seviyesinde kalıyor.
+
+### Hata enjeksiyonu testleri
+
+| Test | Enjekte edilen hata | Sonuç |
+|---|---|---|
+| LoRa alımının kendini onarması | Alım bilerek durduruldu (`HAL_UART_AbortReceive_IT`) | Sonraki nabız (≤ 10 s) bunu fark edip alımı yeniden başlattı (`rx_recover=1`); sonraki komut kabul edildi |
+| Görev kilitlenmesi | Uygulama görevinin içinde `while (1)` | Nabız gelmedi → ~25 s sonra IWDG reseti; açılışta `Reset cause: IWDG` yazdı; ana güç KAPALI olarak geri geldi |
+
 ## Öğrenilenler
 
 1. **Aynı RF çipi ≠ uyumlu telsizler.** Waveshare USB-TO-LoRa (DTU firmware'i) ile E22 tabanlı HAT, 8 farklı hava hızında hiç haberleşmedi.
@@ -127,7 +160,17 @@ Ham verilerle tüm ölçüm kayıtları: [docs/OLCUMLER.md](docs/OLCUMLER.md)
 2. `Debug` olarak derle ve NUCLEO-L476RG'ye yükle.
 3. ST-LINK sanal COM portunu 115200 baud'da aç.
 
+| Araç | Sürüm |
+|---|---|
+| STM32CubeIDE | 1.19.0 |
+| STM32CubeMX (IDE içinde) | 6.15.0 |
+| STM32Cube FW_L4 | V1.18.2 |
+| Derleyici | GNU Tools for STM32 13.3.rel1 (arm-none-eabi-gcc 13.3.1) |
+| RTOS | CMSIS-RTOS2 üzerinden FreeRTOS (FW_L4 paketinden) |
+| Kart | NUCLEO-L476RG |
+
 Önemli dosyalar:
+- [`Core/Inc/ghost_config.h`](Core/Inc/ghost_config.h): tüm ayarlanabilir parametreler tek yerde
 - [`Core/Src/tickless_lptim.c`](Core/Src/tickless_lptim.c): LPTIM1 + Stop 2 ile tickless idle
 - [`Core/Src/main.c`](Core/Src/main.c): olay işleme, ses sınıflandırma, LoRa, güç anahtarlama
 - [`GhostSentinel.ioc`](GhostSentinel.ioc): CubeMX ayarlarının tamamı
@@ -135,11 +178,8 @@ Ham verilerle tüm ölçüm kayıtları: [docs/OLCUMLER.md](docs/OLCUMLER.md)
 ## Yol haritası
 
 - [ ] Uçuş kontrolcüsü için yüksek taraf anahtarlama (P-MOSFET + N-MOSFET sürücü + RC yumuşak başlatma)
-- [ ] Tickless modundaki ek akımın kaynağını bulmak (bare-metal 1–2 µA'ya karşı 20–30 µA)
-- [ ] LoRa modülü akımı ↔ WOR periyodu ↔ gecikme
 - [ ] LoRa güvenliği: testte aynı kanaldaki yabancı bir paket alındı → ağ kimliği, E22 şifreleme anahtarı, doğrulamalı komutlar
 - [ ] `-O2` ile analiz süresi, daha az Goertzel frekansı / FFT karşılaştırması
-- [ ] Geri dönüşün ana sistemin kendisinden gelmesi (ör. uçuş kontrolcüsünden "iş bitti" GPIO hattı), LoRa/butona ek olarak
 - [ ] MAVLink üzerinden PX4 uçuş kontrolcüsü entegrasyonu
 
 ## Lisans

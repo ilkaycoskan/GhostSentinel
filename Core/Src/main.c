@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include "ghost_config.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -38,7 +39,6 @@
 #define EVT_BUTTON     2
 #define EVT_HEARTBEAT  3
 #define EVT_LORA       4
-#define SND_N          1024     /* 1024 samples / 8 kHz = 128 ms window */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -49,6 +49,8 @@
 /* Private variables ---------------------------------------------------------*/
 ADC_HandleTypeDef hadc1;
 DMA_HandleTypeDef hdma_adc1;
+
+IWDG_HandleTypeDef hiwdg;
 
 LPTIM_HandleTypeDef hlptim1;
 
@@ -87,13 +89,19 @@ extern volatile uint32_t tl_hold_until;
 
 extern volatile uint32_t tl_dbg_busy, tl_dbg_hold, tl_dbg_lock;
 
+/* Runtime error counters (reported in the heartbeat) */
+volatile uint32_t err_uart_rearm  = 0;  /* LPUART RX could not be re-armed  */
+volatile uint32_t err_evt_drop    = 0;  /* event queue full, event lost     */
+volatile uint32_t err_snd         = 0;  /* ADC/TIM start failed or timeout  */
+volatile uint32_t lora_rx_recover = 0;  /* RX found stopped and restarted   */
+
 /* LoRa receive (LPUART1, byte by byte) */
 volatile uint32_t lora_byte_count  = 0;
 volatile uint32_t lora_error_count = 0;
 uint8_t  lora_rx_byte;          /* HAL writes each received byte here       */
-char     lora_buf[64];          /* incoming line is assembled here          */
+char     lora_buf[LORA_LINE_MAX];          /* incoming line is assembled here          */
 uint8_t  lora_len = 0;
-char     lora_msg[64];          /* completed line, copied for the task      */
+char     lora_msg[LORA_LINE_MAX];          /* completed line, copied for the task      */
 
 /* Sound samples (ADC1 via DMA) */
 uint16_t snd_buf[SND_N];
@@ -108,6 +116,7 @@ static void MX_LPTIM1_Init(void);
 static void MX_LPUART1_UART_Init(void);
 static void MX_ADC1_Init(void);
 static void MX_TIM6_Init(void);
+static void MX_IWDG_Init(void);
 void StartSentinelTask(void *argument);
 void HeartbeatCallback(void *argument);
 
@@ -120,8 +129,25 @@ void tickless_lptim_init(void);
 /* Redirect printf() to USART2 -> ST-LINK virtual COM port */
 int __io_putchar(int ch)
 {
-    HAL_UART_Transmit(&huart2, (uint8_t *)&ch, 1, HAL_MAX_DELAY);
+    (void)HAL_UART_Transmit(&huart2, (uint8_t *)&ch, 1, DEBUG_UART_TIMEOUT_MS);
     return ch;
+}
+
+/* Post an event from an ISR or a timer. Never blocks; counts lost events. */
+static void post_event(uint8_t evt)
+{
+    if (osMessageQueuePut(evtQueueHandle, &evt, 0, 0) != osOK) {
+        err_evt_drop++;
+    }
+}
+
+/* (Re)arm LPUART1 reception of the next byte. If it fails,
+ * the heartbeat will notice and try again (self-healing). */
+static void lora_rx_arm(void)
+{
+    if (HAL_UART_Receive_IT(&hlpuart1, &lora_rx_byte, 1) != HAL_OK) {
+        err_uart_rearm++;
+    }
 }
 
 /* EXTI callback: do no work in the ISR, just post an event to the queue
@@ -137,13 +163,12 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
     } else {
         return;
     }
-    osMessageQueuePut(evtQueueHandle, &evt, 0, 0);
+    post_event(evt);
 }
 
 /* Main power: PA8 -> IRLZ44N -> load (LED). LD2 mirrors the state.
  * Turned ON by a wake event, stays ON until a "sleep" feedback
  * (LoRa command or button) or the safety timeout. */
-#define POWER_MAX_MS   (10UL * 60UL * 1000UL)   /* safety: auto-off after 10 min */
 
 static uint8_t  main_power_on    = 0;   /* current state: 1 = ON */
 static uint32_t main_power_since = 0;   /* tick when power was turned ON */
@@ -156,7 +181,9 @@ static void main_power_set(uint8_t on, const char *reason)
     }
     main_power_on = on;
     HAL_GPIO_WritePin(PWR_EN_GPIO_Port, PWR_EN_Pin, on ? GPIO_PIN_SET : GPIO_PIN_RESET);
-    HAL_GPIO_WritePin(LD2_GPIO_Port,    LD2_Pin,    on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+	#if STATUS_LED_ENABLE
+    	HAL_GPIO_WritePin(LD2_GPIO_Port,    LD2_Pin,    on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+	#endif
 
     if (on) {
         main_power_since = osKernelGetTickCount();
@@ -171,7 +198,7 @@ void HAL_UARTEx_WakeupCallback(UART_HandleTypeDef *huart)
 {
   if (huart->Instance == LPUART1) {
     /* LoRa traffic started: stay out of Stop 2 until the whole message is in */
-    tl_hold_until = osKernelGetTickCount() + 200;
+    tl_hold_until = osKernelGetTickCount() + LORA_RX_HOLD_MS;
   }
 }
 
@@ -181,14 +208,14 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
     if (huart->Instance == LPUART1) {
         lora_byte_count++;
-        tl_hold_until = osKernelGetTickCount() + 200;   /* extend the 200 ms RX window, no Stop 2 */
+        tl_hold_until = osKernelGetTickCount() + LORA_RX_HOLD_MS;   /* extend the 200 ms RX window, no Stop 2 */
         char c = (char)lora_rx_byte;
         if (c == '\n') {                                    /* end of line */
             lora_buf[lora_len] = '\0';
             memcpy(lora_msg, lora_buf, lora_len + 1);
             lora_len = 0;
             uint8_t evt = EVT_LORA;
-            osMessageQueuePut(evtQueueHandle, &evt, 0, 0);
+            post_event(evt);
         } else if (c != '\r' && lora_len < sizeof(lora_buf) - 1) {
             lora_buf[lora_len++] = c;
         }
@@ -222,16 +249,12 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
 typedef enum { SND_CLAP, SND_KNOCK, SND_MOTOR, SND_OTHER, SND_ERROR } sound_class_t;
 static const char *class_name[] = { "CLAP", "KNOCK", "MOTOR", "OTHER", "ERROR" };
 
-#define CREST_IMPULSE_X10  27   /* crest >= 2.7 -> impulsive sound (clap/knock)     */
-#define CREST_MOTOR_X10    25   /* crest <= 2.5 -> sustained sound                  */
-#define HF_CLAP            50   /* impulsive + HF >= 50 % -> clap, otherwise knock  */
-#define HF_MOTOR           50   /* sustained + HF >= 50 % -> motor (speech is low)  */
 
 /* Goertzel algorithm: power of a single frequency component
  * (equivalent to one DFT bin, computed with a 2nd-order resonator). */
 static float goertzel(const uint16_t *x, int32_t mean, float f)
 {
-    float k = 2.0f * cosf(2.0f * 3.14159265f * f / 8000.0f);   /* fs = 8 kHz */
+    float k = 2.0f * cosf(2.0f * 3.14159265f * f / (float)SND_FS_HZ);   /* fs = 8 kHz */
     float s1 = 0.0f, s2 = 0.0f;
     for (uint32_t i = 0; i < SND_N; i++) {
         float s0 = (float)((int32_t)x[i] - mean) + k * s1 - s2;
@@ -248,15 +271,23 @@ static sound_class_t sound_measure_classify(void)
 
     osThreadFlagsClear(0x01);
     tl_stop_lock = 1;
-    HAL_ADC_Start_DMA(&hadc1, (uint32_t *)snd_buf, SND_N);
-    HAL_TIM_Base_Start(&htim6);
-    uint32_t r = osThreadFlagsWait(0x01, osFlagsWaitAny, 500);
+    if (HAL_ADC_Start_DMA(&hadc1, (uint32_t *)snd_buf, SND_N) != HAL_OK ||
+        HAL_TIM_Base_Start(&htim6) != HAL_OK) {
+        HAL_TIM_Base_Stop(&htim6);
+        HAL_ADC_Stop_DMA(&hadc1);
+        tl_stop_lock = 0;              /* never leave Stop 2 locked on an error path */
+        err_snd++;
+        printf("         sound: ADC/TIM start ERROR\r\n");
+        return SND_ERROR;
+    }
+    uint32_t r = osThreadFlagsWait(0x01, osFlagsWaitAny, SND_DMA_TIMEOUT_MS);
     HAL_TIM_Base_Stop(&htim6);
     HAL_ADC_Stop_DMA(&hadc1);
     tl_stop_lock = 0;
 
-    if (r & osFlagsError) {
-        printf("         sound: sampling ERROR\r\n");
+    if (r & osFlagsError) {            /* DMA did not finish in time */
+        err_snd++;
+        printf("         sound: sampling ERROR (timeout)\r\n");
         return SND_ERROR;
     }
 
@@ -285,13 +316,13 @@ static sound_class_t sound_measure_classify(void)
         if (block[b] > bmax) bmax = block[b];
     }
 
-    /* Frequency scan: 100..3000 Hz in 100 Hz steps */
+    /* Frequency scan: GZ_F_MIN_HZ..GZ_F_MAX_HZ in GZ_F_STEP_HZ steps */
     float pmax = 0.0f, p_low = 0.0f, p_high = 0.0f;
     uint32_t f_dom = 0;
-    for (uint32_t f = 100; f <= 3000; f += 100) {
+    for (uint32_t f = GZ_F_MIN_HZ; f <= GZ_F_MAX_HZ; f += GZ_F_STEP_HZ) {
         float p = goertzel(snd_buf, mean, (float)f);
         if (p > pmax) { pmax = p; f_dom = f; }
-        if (f < 1000) p_low += p; else p_high += p;
+        if (f < GZ_HF_SPLIT_HZ) p_low += p; else p_high += p;
     }
 
     uint32_t rms_mv = (uint32_t)(sqrtf(energy / SND_N) * 3300.0f / 4095.0f);
@@ -350,9 +381,11 @@ int main(void)
   MX_LPUART1_UART_Init();
   MX_ADC1_Init();
   MX_TIM6_Init();
+  MX_IWDG_Init();
   /* USER CODE BEGIN 2 */
 
   HAL_DBGMCU_DisableDBGStopMode();                            /* no debug clocks in Stop */
+  __HAL_DBGMCU_FREEZE_IWDG();       /* IWDG pauses while the debugger halts the core */
   __HAL_RCC_WAKEUPSTOP_CLK_CONFIG(RCC_STOP_WAKEUPCLOCK_MSI);  /* wake up on MSI 4 MHz    */
   tickless_lptim_init();
 
@@ -367,11 +400,25 @@ int main(void)
   HAL_StatusTypeDef rx_status = HAL_UART_Receive_IT(&hlpuart1, &lora_rx_byte, 1);
 
   printf("\r\n=== GHOST SENTINEL LITE - FreeRTOS tickless + LPTIM ===\r\n");
+  /* Why did we (re)start? Read once, then clear the flags.
+   * PINRST is set on every reset, so it is checked last. */
+  if      (__HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST)) printf("Reset cause: IWDG (watchdog)\r\n");
+  else if (__HAL_RCC_GET_FLAG(RCC_FLAG_SFTRST))  printf("Reset cause: software (Error_Handler)\r\n");
+  else if (__HAL_RCC_GET_FLAG(RCC_FLAG_BORRST))  printf("Reset cause: power-on / brown-out\r\n");
+  else if (__HAL_RCC_GET_FLAG(RCC_FLAG_PINRST))  printf("Reset cause: reset pin / debugger\r\n");
+  __HAL_RCC_CLEAR_RESET_FLAGS();
   printf("LPUART1 RX started: %s\r\n", (rx_status == HAL_OK) ? "OK" : "ERROR");
   printf("LPUART1 clock source: %s\r\n",
          (__HAL_RCC_GET_LPUART1_SOURCE() == RCC_LPUART1CLKSOURCE_LSE) ? "LSE (ok)" : "NOT LSE!");
 
-  HAL_ADCEx_Calibration_Start(&hadc1, ADC_SINGLE_ENDED);
+  if (HAL_ADCEx_Calibration_Start(&hadc1, ADC_SINGLE_ENDED) != HAL_OK) {
+      printf("FATAL: ADC calibration failed\r\n");
+      Error_Handler();
+  }
+  if (hlpuart1.Init.BaudRate != LORA_UART_BAUD) {
+      printf("WARNING: LPUART1 baud %lu != LORA_UART_BAUD %u (check .ioc)\r\n",
+             hlpuart1.Init.BaudRate, LORA_UART_BAUD);
+  }
 
   /* DWT cycle counter: used to measure the analysis time */
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
@@ -460,8 +507,10 @@ void SystemClock_Config(void)
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
   */
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_LSE|RCC_OSCILLATORTYPE_MSI;
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_LSI|RCC_OSCILLATORTYPE_LSE
+                              |RCC_OSCILLATORTYPE_MSI;
   RCC_OscInitStruct.LSEState = RCC_LSE_ON;
+  RCC_OscInitStruct.LSIState = RCC_LSI_ON;
   RCC_OscInitStruct.MSIState = RCC_MSI_ON;
   RCC_OscInitStruct.MSICalibrationValue = 0;
   RCC_OscInitStruct.MSIClockRange = RCC_MSIRANGE_6;
@@ -554,6 +603,35 @@ static void MX_ADC1_Init(void)
   /* USER CODE BEGIN ADC1_Init 2 */
 
   /* USER CODE END ADC1_Init 2 */
+
+}
+
+/**
+  * @brief IWDG Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_IWDG_Init(void)
+{
+
+  /* USER CODE BEGIN IWDG_Init 0 */
+
+  /* USER CODE END IWDG_Init 0 */
+
+  /* USER CODE BEGIN IWDG_Init 1 */
+
+  /* USER CODE END IWDG_Init 1 */
+  hiwdg.Instance = IWDG;
+  hiwdg.Init.Prescaler = IWDG_PRESCALER_256;
+  hiwdg.Init.Window = 4095;
+  hiwdg.Init.Reload = 3124;
+  if (HAL_IWDG_Init(&hiwdg) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN IWDG_Init 2 */
+
+  /* USER CODE END IWDG_Init 2 */
 
 }
 
@@ -819,7 +897,7 @@ static void MX_GPIO_Init(void)
 void StartSentinelTask(void *argument)
 {
   /* USER CODE BEGIN 5 */
-	osTimerStart(heartbeatTimerHandle, 10000);     /* heartbeat every 10 s */
+	osTimerStart(heartbeatTimerHandle, HEARTBEAT_PERIOD_MS);     /* heartbeat every 10 s */
   printf("FreeRTOS running. Waiting for events...\r\n");
 
   uint8_t evt;
@@ -842,7 +920,7 @@ void StartSentinelTask(void *argument)
             printf("         main power NOT enabled -> false alarm #%lu, back to sleep\r\n",
                    false_alarm_count);
         }
-        osDelay(500);                                   /* extra quiet time */
+        osDelay(SND_QUIET_MS);                                   /* extra quiet time */
         __HAL_GPIO_EXTI_CLEAR_IT(SOUND_DO_Pin);         /* drop queued edges */
         HAL_NVIC_ClearPendingIRQ(EXTI0_IRQn);
         HAL_NVIC_EnableIRQ(EXTI0_IRQn);                 /* re-enable sound interrupt */
@@ -860,9 +938,9 @@ void StartSentinelTask(void *argument)
         lora_count++;
         printf("[%6lu ms] LORA #%lu msg=\"%s\"\r\n", t, lora_count, lora_msg);
         /* check "sleep" first */
-        if (strstr(lora_msg, "sleep") != NULL || strstr(lora_msg, "uyu") != NULL) {
+        if (strstr(lora_msg, LORA_CMD_SLEEP_1) != NULL || strstr(lora_msg, LORA_CMD_SLEEP_2) != NULL) {
             main_power_set(0, "lora sleep");
-        } else if (strstr(lora_msg, "wake") != NULL || strstr(lora_msg, "uyan") != NULL) {
+        } else if (strstr(lora_msg, LORA_CMD_WAKE_1) != NULL || strstr(lora_msg, LORA_CMD_WAKE_2) != NULL) {
             main_power_set(1, "lora wake");
         } else {
             printf("         unknown command, ignored\r\n");
@@ -870,11 +948,23 @@ void StartSentinelTask(void *argument)
         break;
 
       case EVT_HEARTBEAT:
-        /* HAL_GetTick() only advances while awake -> "awake" = total awake time */
+          /* The task loop is alive -> feed the watchdog.
+           * If the task ever hangs, no heartbeat is handled and IWDG resets us. */
+          if (HAL_IWDG_Refresh(&hiwdg) != HAL_OK) {
+              printf("         IWDG refresh ERROR\r\n");
+          }
+
+    	  /* HAL_GetTick() only advances while awake -> "awake" = total awake time */
     	  /* Safety: never leave main power on forever */
     	  if (main_power_on && (t - main_power_since) >= POWER_MAX_MS) {
     	              main_power_set(0, "safety timeout");
     	          }
+          /* Self-heal: LoRa reception must always be armed */
+          if (hlpuart1.RxState != HAL_UART_STATE_BUSY_RX) {
+              lora_rx_recover++;
+              printf("         LoRa RX was stopped -> re-armed\r\n");
+              lora_rx_arm();
+          }
 
     	  printf("[%6lu ms] HEARTBEAT power=%s sound=%lu button=%lu lora=%lu | awake=%lu ms | "
                  "stop2=%lu (timer=%lu event=%lu) sleep=%lu ms | lora_bytes=%lu err=%lu\r\n",
@@ -882,6 +972,8 @@ void StartSentinelTask(void *argument)
                  tl_stop2_count, tl_timer_wakeups, tl_event_wakeups, tl_sleep_ms,
                  lora_byte_count, lora_error_count);
         printf("          dbg busy=%lu hold=%lu lock=%lu\r\n", tl_dbg_busy, tl_dbg_hold, tl_dbg_lock);
+        printf("          err uart_rearm=%lu rx_recover=%lu evt_drop=%lu snd=%lu\r\n",
+               err_uart_rearm, lora_rx_recover, err_evt_drop, err_snd);
         break;
 
     }   /* end switch */
@@ -894,7 +986,7 @@ void HeartbeatCallback(void *argument)
 {
   /* USER CODE BEGIN HeartbeatCallback */
 	  uint8_t evt = EVT_HEARTBEAT;
-	  osMessageQueuePut(evtQueueHandle, &evt, 0, 0);
+	  post_event(evt);
   /* USER CODE END HeartbeatCallback */
 }
 
@@ -928,10 +1020,11 @@ void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
   /* User can add his own implementation to report the HAL error return state */
-  __disable_irq();
-  while (1)
-  {
-  }
+	  __disable_irq();
+	  /* Safe state: main power OFF, then restart the sentinel */
+	  HAL_GPIO_WritePin(PWR_EN_GPIO_Port, PWR_EN_Pin, GPIO_PIN_RESET);
+	  HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
+	  NVIC_SystemReset();
   /* USER CODE END Error_Handler_Debug */
 }
 #ifdef USE_FULL_ASSERT

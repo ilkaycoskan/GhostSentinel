@@ -37,6 +37,21 @@ This repository is the desktop prototype of the **Sentinel Controller** of my gr
 | **Power hold + feedback** | A wake event turns main power **on and keeps it on**; it is turned off by a feedback event: LoRa `sleep`/`uyu` command or button B1. A 10 min safety timeout prevents it from staying on forever |
 | **Event-driven design** | ISRs only post events to a queue; a single task runs the state machine |
 
+## System architecture
+
+```
+ Sound module ── DO ─► EXTI0 ─┐
+ (electret + LM393) ─ AO ─► ADC1 + DMA (8 kHz)
+                              ▼
+ LoRa E22 (WOR RX) ─ UART ─► STM32L476RG ── PA8 ─► IRLZ44N ─► main system
+                     (LPUART1, wakes       (Stop 2, FreeRTOS
+                      from Stop 2)          tickless + LPTIM1)
+ Button B1 ─► EXTI13 ─────────┘
+```
+
+### Why there is no SPI, DIO1 or BUSY line
+The SX1262 sits inside an Ebyte E22-900T22S module that has its own MCU. The STM32 talks to the module over UART only. Frequency (868.125 MHz, channel 18), air rate and Wake-On-Radio are stored in the module's registers and configured once over USB, so the STM32 needs no SPI bus, DIO1 interrupt or BUSY pin.
+
 ## Hardware
 
 - NUCLEO-L476RG
@@ -86,6 +101,9 @@ Power stays on between these events; the sentinel MCU keeps sleeping in Stop 2 m
 | FreeRTOS, tickless disabled | ~1 mA |
 | FreeRTOS + tickless + LPTIM | **20–30 µA** (~40× lower) |
 | Main power ON (LED load ~9 mA) | MCU still sleeps in Stop 2 |
+| MCU awake (4 MHz) | ~1.2 mA |
+| With IWDG enabled, sleeping | unchanged (2–30 µA multimeter reading) |
+| On-board status LED LD2 | ~2.5 mA → disabled in the field build |
 
 ### Duty cycle
 - 120 s without events: **0.3 s awake → 0.27 %**
@@ -111,6 +129,21 @@ Analysis time: ~1.43 M cycles ≈ 358 ms at 4 MHz (`-O0`).
 
 Full measurement log with raw data: [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md)
 
+## Reliability
+
+- All tunable values (timings, thresholds, LoRa commands) live in [`Core/Inc/ghost_config.h`](Core/Inc/ghost_config.h); pins come from the labels in the `.ioc`.
+- Every HAL call in application code is checked. Recoverable errors are counted and reported in the heartbeat (`err uart_rearm / rx_recover / evt_drop / snd`); fatal errors switch main power off and reset the MCU.
+- IWDG (~25 s) is fed from the application task on every heartbeat, so a stuck task leads to a reset. The reset cause is printed at boot.
+- Sleep current with IWDG enabled stays in the same range as before.
+- The on-board status LED (LD2) draws ~2.5 mA, about 100× the sleep current, so it is disabled in the field build (`STATUS_LED_ENABLE 0`). With it off, the sentinel stays at µA level even while main power is on.
+
+### Fault-injection tests
+
+| Test | Injected fault | Result |
+|---|---|---|
+| LoRa RX self-heal | Reception aborted on purpose (`HAL_UART_AbortReceive_IT`) | Next heartbeat (≤ 10 s) detected it and re-armed RX (`rx_recover=1`); the next command was accepted |
+| Task hang | `while (1)` inside the application task | No heartbeat → IWDG reset after ~25 s; boot printed `Reset cause: IWDG`; main power came back OFF |
+
 ## Lessons learned
 
 1. **Same RF chip ≠ compatible radios.** Waveshare USB-TO-LoRa (DTU firmware) and the E22-based HAT never communicated across 8 air rates.
@@ -127,7 +160,17 @@ Full measurement log with raw data: [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md)
 2. Build (`Debug`) and run on a NUCLEO-L476RG.
 3. Open the ST-LINK virtual COM port at 115200 baud.
 
+| Tool | Version |
+|---|---|
+| STM32CubeIDE | 1.19.0 |
+| STM32CubeMX (in IDE) | 6.15.0 |
+| STM32Cube FW_L4 | V1.18.2 |
+| Toolchain | GNU Tools for STM32 13.3.rel1 (arm-none-eabi-gcc 13.3.1) |
+| RTOS | FreeRTOS via CMSIS-RTOS2 (from FW_L4) |
+| Board | NUCLEO-L476RG |
+
 Key files:
+- [`Core/Inc/ghost_config.h`](Core/Inc/ghost_config.h) — all tunable parameters in one place
 - [`Core/Src/tickless_lptim.c`](Core/Src/tickless_lptim.c) — tickless idle with LPTIM1 + Stop 2
 - [`Core/Src/main.c`](Core/Src/main.c) — event handling, sound classification, LoRa, power switching
 - [`GhostSentinel.ioc`](GhostSentinel.ioc) — full CubeMX configuration
@@ -135,11 +178,8 @@ Key files:
 ## Roadmap
 
 - [ ] High-side switching for the flight controller (P-MOSFET + N-MOSFET driver + RC soft-start)
-- [ ] Find the extra current in tickless mode (20–30 µA vs. 1–2 µA bare-metal)
-- [ ] LoRa module current vs. WOR period vs. latency
 - [ ] LoRa security: a foreign packet on the same channel was received during testing → network ID, E22 encryption key, authenticated commands
 - [ ] `-O2` analysis time, fewer Goertzel bins / FFT comparison
-- [ ] Feedback from the main system itself (e.g. a "done" GPIO line from the flight controller) in addition to LoRa/button
 - [ ] Integration with a PX4 flight controller over MAVLink
 
 ## License
