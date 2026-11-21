@@ -178,6 +178,7 @@ Ham verilerle tüm ölçüm kayıtları: [docs/OLCUMLER.md](docs/OLCUMLER.md)
 ## Yol haritası
 
 - [ ] Uçuş kontrolcüsü için yüksek taraf anahtarlama (P-MOSFET + N-MOSFET sürücü + RC yumuşak başlatma)
+- [ ] LoRa modülü akımı ↔ WOR periyodu ↔ gecikme
 - [ ] LoRa güvenliği: testte aynı kanaldaki yabancı bir paket alındı → ağ kimliği, E22 şifreleme anahtarı, doğrulamalı komutlar
 - [ ] `-O2` ile analiz süresi, daha az Goertzel frekansı / FFT karşılaştırması
 - [ ] MAVLink üzerinden PX4 uçuş kontrolcüsü entegrasyonu
