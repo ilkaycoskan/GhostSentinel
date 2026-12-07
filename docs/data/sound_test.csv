@@ -1,0 +1,16 @@
+id,sound,rms_mV,pp_mV,crest,f_dom_Hz,hf_pct,decision,power_correct
+2,Clap,7,84,5.0,1200,81,CLAP,yes
+3,Clap,9,117,4.4,1300,74,CLAP,yes
+4,Clap,5,53,3.0,1200,77,OTHER,no_missed
+5,Clap,20,224,4.9,1500,78,CLAP,yes
+6,Knock,15,262,8.1,100,12,KNOCK,yes
+7,Knock,4,36,4.9,100,26,KNOCK,yes
+8,Knock,6,54,2.4,100,37,OTHER,yes
+9,Speech,25,194,2.1,300,28,OTHER,yes
+10,Speech,3,45,1.9,2400,66,MOTOR,no_false_alarm
+11,Speech,21,167,1.8,600,5,OTHER,yes
+12,Speech,19,152,2.0,600,32,OTHER,yes
+13,Motor,8,53,1.5,1500,94,MOTOR,yes
+14,Motor,27,198,1.2,2300,98,MOTOR,yes
+15,Motor,13,87,1.4,1600,96,MOTOR,yes
+16,Motor,15,98,1.7,1900,97,MOTOR,yes

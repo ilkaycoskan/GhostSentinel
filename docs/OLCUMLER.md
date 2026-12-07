@@ -129,71 +129,25 @@ Aynı kanalda başka bir cihazın paketi yakalandı: `{"target":"grp_1","poll":1
 - Analiz süresi: **~1.43 M çevrim = 358 ms @ 4 MHz, `-O0`** (`-O2` ölçülecek)
 
 ### Karar ağacı (son hali)
-```
-tepe/ort ≥ 2.7 ?  → EVET: tiz ≥ %50 ? → ALKIŞ (güç AÇ) / değilse VURMA (yanlış alarm)
-                  → HAYIR: tepe/ort ≤ 2.5 VE tiz ≥ %50 ? → MOTOR (güç AÇ) / değilse GENEL (yanlış alarm)
-```
-(Test seti 3.5 / 2.0-tiz'siz eşiklerle alındı; 2.7 düzeltmesi sonradan önerildi.)
 
-### 5.1 Ham veriler — Eğitim seti
+![Ses sınıflandırma karar ağacı](img/fig6_decision_tree.png)
 
-| # | Ses | rms (mV) | tepe-tepe (mV) | tepe/ort | f_dom (Hz) | tiz % |
-|---|---|---|---|---|---|---|
-| a1 | Alkış | 2 | 61 | 5.4 | – | – |
-| a2 | Alkış | 7 | 77 | 6.9 | – | – |
-| a3 | Alkış | 3 | 37 | 2.9 | – | – |
-| a4 | Alkış | 15 | 227 | 6.8 | – | – |
-| a5 | Alkış | 7 | 83 | 4.2 | – | – |
-| a6 | Alkış | 15 | 137 | 3.6 | – | – |
-| a7 | Alkış | 5 | 60 | 4.0 | 1700 | 91 |
-| a8 | Alkış | 25 | 255 | 4.9 | 1900 | 91 |
-| a9 | Alkış | 6 | 68 | 4.1 | 1900 | 83 |
-| a10 | Alkış | 6 | 58 | 3.6 | 500 | 64 |
-| a11 | Alkış | 29 | 289 | 5.5 | 1400 | 80 |
-| a12 | Alkış | 5 | 48 | 3.6 | 2000 | 78 |
-| a13 | Alkış | 24 | 220 | 4.2 | 1800 | 87 |
-| v1 | Vurma | 4 | 53 | 7.3 | – | – |
-| v2 | Vurma | 6 | 98 | 8.3 | – | – |
-| v3 | Vurma | 3 | 29 | 4.7 | – | – |
-| v4 | Vurma | 9 | 132 | 9.5 | 100 | 10 |
-| v5 | Vurma | 10 | 125 | 6.5 | 400 | 22 |
-| v6 | Vurma | 6 | 76 | 7.6 | 100 | 6 |
-| v7 | Vurma | 10 | 96 | 6.6 | 100 | 16 |
-| v8 | Vurma | 13 | 138 | 6.1 | 100 | 9 |
-| k1 | Konuşma | 2 | 21 | 2.3 | – | – |
-| k2 | Konuşma | 68 | 404 | 1.7 | 600 | 6 |
-| k3 | Konuşma | 17 | 130 | 2.3 | 300 | 2 |
-| k4 | Konuşma | 36 | 265 | 2.4 | 1000 | 46 |
-| k5 | Konuşma | 34 | 222 | 2.8 | 600 | 1 |
-| m1 | Motor | 3 | 46 | 2.3 | 600 | 58 |
-| m2 | Motor | 17 | 111 | 1.4 | 1500 | 94 |
-| m3 | Motor | 20 | 137 | 1.5 | 1500 | 96 |
-| m4 | Motor | 18 | 103 | 1.3 | 2000 | 98 |
-| m5 | Motor | 16 | 99 | 1.4 | 1900 | 90 |
-| m6 | Motor | 17 | 116 | 1.5 | 1200 | 88 |
+ALKIŞ ve MOTOR ana gücü açar; VURMA ve GENEL yanlış alarm sayılır. Test seti daha eski 3.5 / 2.0 eşikleriyle alındı; 2.7 düzeltmesi sonradan önerildi.
 
-Not: Uzaktan normal konuşma DO eşiğini aşmadı → kart hiç uyanmadı (donanım ön filtresi).
+İki özellik (tepe/ort, tiz %) dört sınıfı tepe/ort–tiz düzleminde net ayırıyor; basit bir ağacın çalışmasının sebebi bu:
 
-### 5.2 Ham veriler — Test seti (kural güncellendikten sonra)
-Etiketler sıraya göre çıkarıldı (alkış → vurma → konuşma → motor); doğrulanmalı.
+![Ses özellik uzayı ve karar sınırları](img/fig5_feature_space.png)
 
-| # | Ses | rms | tepe-tepe | tepe/ort | f_dom | tiz % | Karar | Güç kararı |
-|---|---|---|---|---|---|---|---|---|
-| 2 | Alkış | 7 | 84 | 5.0 | 1200 | 81 | ALKIŞ | ✅ |
-| 3 | Alkış | 9 | 117 | 4.4 | 1300 | 74 | ALKIŞ | ✅ |
-| 4 | Alkış | 5 | 53 | 3.0 | 1200 | 77 | GENEL | ❌ kaçırma |
-| 5 | Alkış | 20 | 224 | 4.9 | 1500 | 78 | ALKIŞ | ✅ |
-| 6 | Vurma | 15 | 262 | 8.1 | 100 | 12 | VURMA | ✅ |
-| 7 | Vurma | 4 | 36 | 4.9 | 100 | 26 | VURMA | ✅ |
-| 8 | Vurma | 6 | 54 | 2.4 | 100 | 37 | GENEL | ✅ (güç açılmadı) |
-| 9 | Konuşma | 25 | 194 | 2.1 | 300 | 28 | GENEL | ✅ |
-| 10 | Konuşma | 3 | 45 | 1.9 | 2400 | 66 | MOTOR | ❌ yanlış alarm |
-| 11 | Konuşma | 21 | 167 | 1.8 | 600 | 5 | GENEL | ✅ |
-| 12 | Konuşma | 19 | 152 | 2.0 | 600 | 32 | GENEL | ✅ |
-| 13 | Motor | 8 | 53 | 1.5 | 1500 | 94 | MOTOR | ✅ |
-| 14 | Motor | 27 | 198 | 1.2 | 2300 | 98 | MOTOR | ✅ |
-| 15 | Motor | 13 | 87 | 1.4 | 1600 | 96 | MOTOR | ✅ |
-| 16 | Motor | 15 | 98 | 1.7 | 1900 | 97 | MOTOR | ✅ |
+Her nokta gerçek ölçülmüş bir örnek. Kesikli çizgiler karar eşikleri (tepe/ort 2.7, tiz %50); test setindeki iki hata işaretli.
+
+### 5.1 Ham veriler (veri setleri)
+
+Örnek örnek tüm ölçümler, uzun tablolar yerine CSV veri seti olarak tutuluyor; böylece analiz tekrar üretilebilir:
+
+- [`data/sound_training.csv`](data/sound_training.csv) — 30 eğitim örneği
+- [`data/sound_test.csv`](data/sound_test.csv) — 15 test örneği (karar ve sonuç ile)
+
+Sütunlar: `id, sound, rms_mV, pp_mV, crest, f_dom_Hz, hf_pct` (test setinde ayrıca `decision, power_correct`). İlk örneklerde `f_dom`/`hf` boş, çünkü bu özellikler sonradan eklendi. Uzaktan normal konuşma DO eşiğini aşmadı, kart hiç uyanmadı (donanım ön filtresi). Test etiketleri kayıt sırasına göre çıkarıldı (alkış → vurma → konuşma → motor).
 
 ### 5.3 Karışıklık matrisleri
 

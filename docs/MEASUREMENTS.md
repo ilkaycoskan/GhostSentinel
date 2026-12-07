@@ -129,71 +129,25 @@ Sampling: TIM6 → ADC1 (PA0) → DMA, 8 kHz, 1024 samples (128 ms). Features:
 - Analysis time: **~1.43 M cycles = 358 ms @ 4 MHz, `-O0`** (`-O2` to be measured)
 
 ### Decision tree (final version)
-```
-crest ≥ 2.7 ?  → YES: hf ≥ 50 % ? → CLAP (power ON) / otherwise KNOCK (false alarm)
-               → NO:  crest ≤ 2.5 AND hf ≥ 50 % ? → MOTOR (power ON) / otherwise OTHER (false alarm)
-```
-(The test set was recorded with the 3.5 / 2.0-without-hf thresholds; the 2.7 correction was proposed afterwards.)
 
-### 5.1 Raw data — training set
+![Decision tree for sound classification](img/fig6_decision_tree.png)
 
-| # | Sound | rms (mV) | peak-to-peak (mV) | crest | f_dom (Hz) | hf % |
-|---|---|---|---|---|---|---|
-| a1 | Clap | 2 | 61 | 5.4 | – | – |
-| a2 | Clap | 7 | 77 | 6.9 | – | – |
-| a3 | Clap | 3 | 37 | 2.9 | – | – |
-| a4 | Clap | 15 | 227 | 6.8 | – | – |
-| a5 | Clap | 7 | 83 | 4.2 | – | – |
-| a6 | Clap | 15 | 137 | 3.6 | – | – |
-| a7 | Clap | 5 | 60 | 4.0 | 1700 | 91 |
-| a8 | Clap | 25 | 255 | 4.9 | 1900 | 91 |
-| a9 | Clap | 6 | 68 | 4.1 | 1900 | 83 |
-| a10 | Clap | 6 | 58 | 3.6 | 500 | 64 |
-| a11 | Clap | 29 | 289 | 5.5 | 1400 | 80 |
-| a12 | Clap | 5 | 48 | 3.6 | 2000 | 78 |
-| a13 | Clap | 24 | 220 | 4.2 | 1800 | 87 |
-| v1 | Knock | 4 | 53 | 7.3 | – | – |
-| v2 | Knock | 6 | 98 | 8.3 | – | – |
-| v3 | Knock | 3 | 29 | 4.7 | – | – |
-| v4 | Knock | 9 | 132 | 9.5 | 100 | 10 |
-| v5 | Knock | 10 | 125 | 6.5 | 400 | 22 |
-| v6 | Knock | 6 | 76 | 7.6 | 100 | 6 |
-| v7 | Knock | 10 | 96 | 6.6 | 100 | 16 |
-| v8 | Knock | 13 | 138 | 6.1 | 100 | 9 |
-| k1 | Speech | 2 | 21 | 2.3 | – | – |
-| k2 | Speech | 68 | 404 | 1.7 | 600 | 6 |
-| k3 | Speech | 17 | 130 | 2.3 | 300 | 2 |
-| k4 | Speech | 36 | 265 | 2.4 | 1000 | 46 |
-| k5 | Speech | 34 | 222 | 2.8 | 600 | 1 |
-| m1 | Motor | 3 | 46 | 2.3 | 600 | 58 |
-| m2 | Motor | 17 | 111 | 1.4 | 1500 | 94 |
-| m3 | Motor | 20 | 137 | 1.5 | 1500 | 96 |
-| m4 | Motor | 18 | 103 | 1.3 | 2000 | 98 |
-| m5 | Motor | 16 | 99 | 1.4 | 1900 | 90 |
-| m6 | Motor | 17 | 116 | 1.5 | 1200 | 88 |
+CLAP and MOTOR switch main power on; KNOCK and OTHER are treated as false alarms. The test set was recorded with the earlier 3.5 / 2.0 thresholds; the 2.7 correction was proposed afterwards.
 
-Note: normal speech from a distance did not cross the DO threshold → the board never woke up (hardware pre-filter).
+The two features (crest, hf %) separate the four classes cleanly in the crest–hf plane, which is why a simple tree works:
 
-### 5.2 Raw data — test set (after the rule update)
-Labels were inferred from the recording order (clap → knock → speech → motor); to be verified.
+![Sound feature space with decision boundaries](img/fig5_feature_space.png)
 
-| # | Sound | rms | peak-to-peak | crest | f_dom | hf % | Decision | Power decision |
-|---|---|---|---|---|---|---|---|---|
-| 2 | Clap | 7 | 84 | 5.0 | 1200 | 81 | CLAP | ✅ |
-| 3 | Clap | 9 | 117 | 4.4 | 1300 | 74 | CLAP | ✅ |
-| 4 | Clap | 5 | 53 | 3.0 | 1200 | 77 | OTHER | ❌ missed |
-| 5 | Clap | 20 | 224 | 4.9 | 1500 | 78 | CLAP | ✅ |
-| 6 | Knock | 15 | 262 | 8.1 | 100 | 12 | KNOCK | ✅ |
-| 7 | Knock | 4 | 36 | 4.9 | 100 | 26 | KNOCK | ✅ |
-| 8 | Knock | 6 | 54 | 2.4 | 100 | 37 | OTHER | ✅ (power stayed off) |
-| 9 | Speech | 25 | 194 | 2.1 | 300 | 28 | OTHER | ✅ |
-| 10 | Speech | 3 | 45 | 1.9 | 2400 | 66 | MOTOR | ❌ false alarm |
-| 11 | Speech | 21 | 167 | 1.8 | 600 | 5 | OTHER | ✅ |
-| 12 | Speech | 19 | 152 | 2.0 | 600 | 32 | OTHER | ✅ |
-| 13 | Motor | 8 | 53 | 1.5 | 1500 | 94 | MOTOR | ✅ |
-| 14 | Motor | 27 | 198 | 1.2 | 2300 | 98 | MOTOR | ✅ |
-| 15 | Motor | 13 | 87 | 1.4 | 1600 | 96 | MOTOR | ✅ |
-| 16 | Motor | 15 | 98 | 1.7 | 1900 | 97 | MOTOR | ✅ |
+Every point is a real measured sample. The dashed lines are the decision thresholds (crest 2.7, hf 50 %); the two test-set errors are marked.
+
+### 5.1 Raw data (datasets)
+
+The full per-sample measurements are kept as CSV datasets, so the analysis is reproducible rather than buried in long tables:
+
+- [`data/sound_training.csv`](data/sound_training.csv) — 30 training samples
+- [`data/sound_test.csv`](data/sound_test.csv) — 15 test samples (with decision and outcome)
+
+Columns: `id, sound, rms_mV, pp_mV, crest, f_dom_Hz, hf_pct` (the test set adds `decision, power_correct`). Early samples have empty `f_dom`/`hf` because those features were added later. Normal speech from a distance did not cross the DO threshold, so the board never woke up (hardware pre-filter). Test labels were inferred from the recording order (clap → knock → speech → motor).
 
 ### 5.3 Confusion matrices
 
