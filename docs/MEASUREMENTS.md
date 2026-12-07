@@ -7,23 +7,29 @@ Hardware: NUCLEO-L476RG (STM32L476RG, MSI 4 MHz, Range 2) · Sound module (elect
 
 ---
 
-## 1. Current measurements (MCU through JP6, modules in series with their supply)
+## 1. Power and current measurements (MCU at 3.3 V, LoRa HAT at 5 V; measured at JP6)
 
-| Mode | Measured | Note |
-|---|---|---|
-| Sleep mode (CPU halted, clocks running) | ~800 µA | |
-| **Stop 2, bare-metal** (EXTI wake-up) | **1–2 µA** | Matches the theoretical value in the report |
-| FreeRTOS, tickless **off** | ~1 mA | Woken by SysTick every 1 ms |
-| FreeRTOS, debugger connected | ~70 µA | Debug unit stays powered in Stop |
-| **FreeRTOS + tickless idle (LPTIM1)** | **20–30 µA** | ~40× improvement. Gap to bare-metal is an open issue (see §8) |
-| MCU awake (4 MHz) | **1.2 mA** | Within the expected range (§1.1) |
-| Sound module (with LEDs) | **3 mA** | Within the expected range (§1.1) |
-| LoRa HAT (WOR / Mode 0 / sleep) | **0.5 mA / 16 mA / 2–3 µA** | Within the expected ranges (§1.1) |
-| Tickless + IWDG enabled, sleeping | **2–30 µA** | Same range as without IWDG (§7) |
-| MCU running continuously (task stuck, IWDG test) | **~1 mA** | |
-| On-board status LED LD2 | **~2.5 mA** | ~100× the sleep current (§7) |
-| MCU running + LD2 on | **~3.5 mA** | |
-| Main power ON, LD2 disabled, MCU sleeping | **µA level** | LD2 cost removed (`STATUS_LED_ENABLE 0`) |
+> Power is computed from the measured current and the supply voltage: **P = V × I** (MCU and sound module at 3.3 V, LoRa HAT at 5 V).
+
+| Mode | Current (measured) | Power (P = V·I) | Note |
+|---|---|---|---|
+| Sleep mode (CPU halted, clocks running) | ~800 µA | ~2.6 mW | |
+| **Stop 2, bare-metal** (EXTI wake-up) | **1–2 µA** | **~3–7 µW** | Matches the theoretical value in the report |
+| FreeRTOS, tickless **off** | ~1 mA | ~3.3 mW | Woken by SysTick every 1 ms |
+| FreeRTOS, debugger connected | ~70 µA | ~0.23 mW | Debug unit stays powered in Stop |
+| **FreeRTOS + tickless idle (LPTIM1)** | **20–30 µA** | **~66–99 µW** | ~40× improvement. Gap to bare-metal is an open issue (see §8) |
+| MCU awake (4 MHz) | **1.2 mA** | **~4.0 mW** | Within the expected range (§1.1) |
+| Sound module (with LEDs) | **3 mA** | **~9.9 mW** | at 3.3 V; within the expected range (§1.1) |
+| LoRa HAT (WOR / Mode 0 / sleep) | **0.5 / 16 mA / 2–3 µA** | **2.5 / 80 mW / ~10–15 µW** | at 5 V; within the expected ranges (§1.1) |
+| Tickless + IWDG enabled, sleeping | **2–30 µA** | **~7–99 µW** | Same range as without IWDG (§7) |
+| MCU running continuously (task stuck, IWDG test) | **~1 mA** | ~3.3 mW | |
+| On-board status LED LD2 | **~2.5 mA** | ~8.3 mW | ~100× the sleep current (§7) |
+| MCU running + LD2 on | **~3.5 mA** | ~11.6 mW | |
+| Main power ON, LD2 disabled, MCU sleeping | **µA level** | **µW level** | LD2 cost removed (`STATUS_LED_ENABLE 0`) |
+
+![STM32L476 current by operating mode, log scale](img/fig1_current_by_mode.png)
+
+*Measured at JP6. The log scale spans Stop 2 (~1.5 µA) to active (1.2 mA); tickless idle cuts the RTOS idle current ~40×.*
 
 ### 1.1 Expected values (datasheet + estimates, not measured)
 
@@ -53,6 +59,8 @@ This table is a reference based on datasheets and estimates; the measured values
 | Sound module (with LEDs, measured) | 3 mA |
 | LoRa HAT, WOR (measured) | 0.5 mA |
 | **Total** | **~3.5 mA** |
+
+![Idle system current budget](img/fig2_power_budget.png)
 
 **Takeaway:** the MCU side is down to µA, but the off-the-shelf modules keep the system at mA level; together the modules draw ~140× more than the MCU. A 2000 mAh battery would last years with the MCU alone, but only about 24 days with the modules. Next improvements:
 - Remove the power LED on the sound module (~1–2 mA saved)
@@ -105,6 +113,10 @@ Sample log (Step 5b): `[120007 ms] HEARTBEAT ... awake=325 ms | stop2=19 (timer=
 - Idle awake ratio ≈ 0.4 % (~35 ms awake between two heartbeats); the window costs ~0.6 s of light sleep (Sleep mode) per message.
 - Log (150 s): `lora=11 | awake=5245 ms | stop2=47 (timer=25 event=22) sleep=144857 ms | lora_bytes=88 err=0 | dbg busy=315 hold=7093 lock=0`
 - Note: the total number of commands sent in this run was not recorded separately; what was measured is that **received messages were lossless at the UART level**. Over-the-air (WOR) loss rate needs a separate test.
+
+![LoRa link reliability across the three configurations](img/fig4_lora_reliability.png)
+
+*Lowering the UART to 4800 baud and adding the 200 ms receive window took the byte error rate from 51 % to 0 %.*
 
 ### 4.2 Security observation
 A packet from another device on the same channel was received: `{"target":"grp_1","poll":1}` (before the receive window it arrived corrupted as `{"targe":"gp_1","poll":}`). The firmware rejected the unknown command, but anyone sending `uyan` on the same channel could wake the sentinel → roadmap: NETID/address, E22 encryption key (REG 07–08), authenticated commands (sequence number + checksum).
@@ -201,6 +213,8 @@ Labels were inferred from the recording order (clap → knock → speech → mot
 - Main-power decision accuracy: **13/15 = 87 %** (1 miss, 1 false alarm)
 - Error analysis: (a) clap #4 — late wake-up, the peak was missed (crest 3.0); (b) speech #10 — very weak signal (rms 3 mV), spectrum dominated by noise.
 - Proposed fix: impulse threshold 3.5 → 2.7 (to be validated with a new test set).
+
+![Sound classification confusion matrix, test set](img/fig3_sound_confusion.png)
 
 ## 6. Main power control (wake → hold → feedback)
 

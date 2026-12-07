@@ -7,23 +7,29 @@ Waveshare SX1262 868M LoRa HAT ×2 (Ebyte E22-900T22S) · FreeRTOS (CMSIS-RTOS2)
 
 ---
 
-## 1. Akım ölçümleri (MCU: JP6 üzerinden, modüller: besleme hattına seri)
+## 1. Güç ve akım ölçümleri (MCU 3.3 V, LoRa HAT 5 V; JP6 üzerinden)
 
-| Mod | Ölçülen | Not |
-|---|---|---|
-| Sleep modu (CPU durur, saatler açık) | ~800 µA | |
-| **Stop 2, bare-metal** (EXTI ile uyanma) | **1–2 µA** | Rapordaki teorik değerle uyumlu |
-| FreeRTOS, tickless **kapalı** | ~1 mA | Her 1 ms SysTick ile uyanıyor |
-| FreeRTOS, debugger bağlıyken | ~70 µA | Debug birimi Stop'ta açık kalıyor |
-| **FreeRTOS + tickless idle (LPTIM1)** | **20–30 µA** | ~40× iyileşme. Bare-metal'e göre fark açık konu (bkz. §8) |
-| MCU uyanık (4 MHz) | **1.2 mA** | Beklenen aralıkta (§1.1) |
-| Ses modülü (LED'li) | **3 mA** | Beklenen aralıkta (§1.1) |
-| LoRa HAT (WOR / Mod 0 / uyku) | **0.5 mA / 16 mA / 2–3 µA** | Beklenen aralıklarda (§1.1) |
-| Tickless + IWDG açık, uykuda | **2–30 µA** | IWDG'siz haliyle aynı aralık (§7) |
-| MCU sürekli çalışıyor (görev kilitli, IWDG testi) | **~1 mA** | |
-| Kart üzerindeki durum LED'i LD2 | **~2.5 mA** | Uyku akımının ~100 katı (§7) |
-| MCU çalışıyor + LD2 yanık | **~3.5 mA** | |
-| Ana güç AÇIK, LD2 kapalı, MCU uykuda | **µA seviyesi** | LD2 maliyeti kaldırıldı (`STATUS_LED_ENABLE 0`) |
+> Güç, ölçülen akım ve besleme voltajından hesaplandı: **P = V × I** (MCU ve ses modülü 3.3 V, LoRa HAT 5 V).
+
+| Mod | Akım (ölçülen) | Güç (P = V·I) | Not |
+|---|---|---|---|
+| Sleep modu (CPU durur, saatler açık) | ~800 µA | ~2.6 mW | |
+| **Stop 2, bare-metal** (EXTI ile uyanma) | **1–2 µA** | **~3–7 µW** | Rapordaki teorik değerle uyumlu |
+| FreeRTOS, tickless **kapalı** | ~1 mA | ~3.3 mW | Her 1 ms SysTick ile uyanıyor |
+| FreeRTOS, debugger bağlıyken | ~70 µA | ~0.23 mW | Debug birimi Stop'ta açık kalıyor |
+| **FreeRTOS + tickless idle (LPTIM1)** | **20–30 µA** | **~66–99 µW** | ~40× iyileşme. Bare-metal'e göre fark açık konu (bkz. §8) |
+| MCU uyanık (4 MHz) | **1.2 mA** | **~4.0 mW** | Beklenen aralıkta (§1.1) |
+| Ses modülü (LED'li) | **3 mA** | **~9.9 mW** | 3.3 V'ta; beklenen aralıkta (§1.1) |
+| LoRa HAT (WOR / Mod 0 / uyku) | **0.5 / 16 mA / 2–3 µA** | **2.5 / 80 mW / ~10–15 µW** | 5 V'ta; beklenen aralıklarda (§1.1) |
+| Tickless + IWDG açık, uykuda | **2–30 µA** | **~7–99 µW** | IWDG'siz haliyle aynı aralık (§7) |
+| MCU sürekli çalışıyor (görev kilitli, IWDG testi) | **~1 mA** | ~3.3 mW | |
+| Kart üzerindeki durum LED'i LD2 | **~2.5 mA** | ~8.3 mW | Uyku akımının ~100 katı (§7) |
+| MCU çalışıyor + LD2 yanık | **~3.5 mA** | ~11.6 mW | |
+| Ana güç AÇIK, LD2 kapalı, MCU uykuda | **µA seviyesi** | **µW seviyesi** | LD2 maliyeti kaldırıldı (`STATUS_LED_ENABLE 0`) |
+
+![STM32L476 çalışma moduna göre akım, log ölçek](img/fig1_current_by_mode.png)
+
+*JP6'dan ölçüldü. Log ölçek, Stop 2 (~1.5 µA) ile aktif (1.2 mA) arasını kapsar; tickless idle, RTOS boşta akımını ~40× düşürüyor.*
 
 ### 1.1 Beklenen değerler (datasheet + tahmin, ölçülmedi)
 
@@ -53,6 +59,8 @@ Bu tablo datasheet ve tahminlere dayanan bir referanstır; §1'deki ölçülen d
 | Ses modülü (LED'li, ölçüldü) | 3 mA |
 | LoRa HAT, WOR (ölçüldü) | 0.5 mA |
 | **Toplam** | **~3.5 mA** |
+
+![Boşta sistem akım bütçesi](img/fig2_power_budget.png)
 
 **Çıkarım:** MCU tarafı µA seviyesine indi, ama hazır modüller sistemi mA seviyesinde tutuyor. Modüller birlikte MCU'dan ~140 kat fazla çekiyor. Örneğin 2000 mAh'lik bir pil yalnızca MCU ile yıllarca, modüllerle birlikte ise yaklaşık 24 gün dayanır. Sonraki iyileştirmeler:
 - Ses modülündeki güç LED'ini sökmek (~1–2 mA kazanç)
@@ -105,6 +113,10 @@ Bu tablo datasheet ve tahminlere dayanan bir referanstır; §1'deki ölçülen d
 - Boştayken uyanık oranı ≈ %0.4 (iki nabız arasında ~35 ms uyanık); pencere mesaj başına ~0.6 s hafif uyku (Sleep) maliyeti getiriyor.
 - Log (150 s): `lora=11 | awake=5245 ms | stop2=47 (timer=25 event=22) sleep=144857 ms | lora_bytes=88 err=0 | dbg busy=315 hold=7093 lock=0`
 - Not: Bu turda gönderilen toplam komut sayısı ayrıca kaydedilmedi; ölçülen, **alınan mesajların UART seviyesinde kayıpsız** olduğudur. Havada (WOR) kayıp oranı ayrı bir testle ölçülmeli.
+
+![Üç yapılandırmada LoRa link güvenilirliği](img/fig4_lora_reliability.png)
+
+*UART'ı 4800 baud'a düşürüp 200 ms alış penceresi eklemek, bayt hata oranını %51'den %0'a indirdi.*
 
 ### 4.2 Güvenlik gözlemi
 Aynı kanalda başka bir cihazın paketi yakalandı: `{"target":"grp_1","poll":1}` (pencereden önce `{"targe":"gp_1","poll":}` olarak bozuk geliyordu). Kod tanımadığı komutu reddetti, ama aynı kanalda `uyan` gönderen herkes nöbetçiyi uyandırabilir → yol haritası: NETID/adres, E22 şifreleme anahtarı (REG 07–08), doğrulamalı komut (sıra no + sağlama).
@@ -201,6 +213,8 @@ Etiketler sıraya göre çıkarıldı (alkış → vurma → konuşma → motor)
 - Ana güç kararı doğruluğu: **13/15 = %87** (1 kaçırma, 1 yanlış alarm)
 - Hata analizi: (a) alkış #4 — geç uyanma, tepe kaçtı (tepe/ort 3.0); (b) konuşma #10 — çok zayıf sinyal (rms 3 mV), spektrum gürültüye kaydı.
 - Önerilen düzeltme: darbe eşiği 3.5 → 2.7 (yeni test seti ile doğrulanmalı).
+
+![Ses sınıflandırma karışıklık matrisi, test seti](img/fig3_sound_confusion.png)
 
 ## 6. Ana güç kontrolü (uyan → tut → geri dönüş)
 
